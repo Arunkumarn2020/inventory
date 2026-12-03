@@ -138,6 +138,29 @@ class InventoryTests(TestCase):
         archive = self.client.get("/api/day/?date=2026-12-03").json()["day"]
         self.assertEqual(archive["items"][0]["id"], "ITM-001")
 
+    def test_idly_workbook_switch_keeps_history_and_applies_only_once(self):
+        self.set_clock(4, 14)
+        load = "/api/day/2026-12-04/workbook/"
+        before = self.client.get("/api/day/").json()
+        self.assertTrue(before["idly_workbook_available"])
+        self.assertEqual(Client().post(load, {}, content_type="application/json").status_code, 401)
+        self.assertTrue(self.client.post(load, {}, content_type="application/json").json()["applied"])
+        snapshot = self.client.get("/api/day/").json()
+        self.assertFalse(snapshot["idly_workbook_available"])
+        items = snapshot["day"]["items"]
+        self.assertEqual(len(items), 74)
+        self.assertEqual((items[0]["id"], items[0]["name"], items[0]["unit"]), ("IDLY-001", "KK Puttu Podi  500g", "pkt"))
+        self.assertEqual(sum(item["status"] == "low" for item in items), 43)
+        archive = self.client.get("/api/day/?date=2026-12-03").json()["day"]["items"]
+        self.assertEqual(len(archive), 50)
+        self.assertEqual(archive[0]["id"], "ITM-001")
+        self.assertEqual(self.update({"open": "14.25"}, day="2026-12-04", code="IDLY-001").status_code, 200)
+        self.assertFalse(self.client.post(load, {}, content_type="application/json").json()["applied"])
+        self.set_clock(5)
+        public = Client().get("/api/public/day/").json()["day"]["items"]
+        self.assertEqual(len(public), 74)
+        self.assertEqual(Decimal(public[0]["open"]), Decimal("14.25"))
+
     def test_import_refuses_to_replace_existing_inventory_and_rolls_back_bad_backup(self):
         with tempfile.TemporaryDirectory() as directory:
             backup = Path(directory) / "backup.json"

@@ -15,6 +15,7 @@
   let today;
   let dates = [];
   let catalogCategories = [];
+  let idlyWorkbookAvailable = false;
   let view = "stock";
   let statusFilter = "";
   let editingId = "";
@@ -142,6 +143,7 @@
       today = snapshot.today;
       dates = snapshot.dates;
       catalogCategories = snapshot.categories;
+      idlyWorkbookAvailable = snapshot.idly_workbook_available;
       needsReload = false;
       if (changedDate) resetFilters();
       renderDay();
@@ -334,6 +336,7 @@
     const archive = manager && currentDay.date !== today ? " · Archived" : "";
     $("result-count").textContent = label + (items.length === 1 && currentDay.items.length === 1 ? " item" : " items") + archive;
     $("empty-stock").hidden = items.length !== 0;
+    if (manager) $("update-stock").disabled = items.length === 0;
     $("clear").hidden = !($("search").value.trim() || $("category").value || statusFilter);
   }
 
@@ -379,6 +382,7 @@
       $("day-select").replaceChildren(...dates.map((date) => option(date, date === today ? "Today · " + dateLabel(date) : dateLabel(date))));
       $("day-select").value = currentDay.date;
       $("shift-button").hidden = !isCurrent();
+      $("update-stock").hidden = !isCurrent();
       $("settings-button").disabled = false;
     }
     const categoryFilter = $("category");
@@ -576,8 +580,28 @@
     if (!isCurrent()) await loadDay();
     if (!isCurrent()) return;
     $("remove-error").hidden = true;
+    $("workbook-error").hidden = true;
+    $("workbook-controls").hidden = !idlyWorkbookAvailable;
     renderRemoveOptions();
     $("settings-dialog").showModal();
+  });
+  $("load-workbook")?.addEventListener("click", async (event) => {
+    if (!isCurrent() || !idlyWorkbookAvailable) return;
+    if (!window.confirm("Replace today's active inventory with the 74 items in the Idly Shop workbook? Earlier days will stay in the history.")) return;
+    const button = event.currentTarget;
+    button.disabled = true;
+    $("workbook-error").hidden = true;
+    try {
+      await saveRequest(dayPath(currentDay.date) + "workbook/", {});
+      $("settings-dialog").close();
+      resetFilters();
+      await loadDay();
+    } catch (error) {
+      $("workbook-error").textContent = error.message;
+      $("workbook-error").hidden = false;
+    } finally {
+      button.disabled = false;
+    }
   });
   $("add-item")?.addEventListener("click", () => {
     $("settings-dialog").close();
@@ -602,6 +626,66 @@
       $("remove-error").textContent = error.message;
       $("remove-error").hidden = false;
       submit.disabled = false;
+    }
+  });
+
+  const updateForm = $("update-form");
+  const updateSelect = updateForm?.elements.namedItem("stock_item");
+  let updateBaseline;
+  function showUpdateQuantities() {
+    const item = currentDay.items.find((entry) => entry.id === updateSelect.value);
+    $("update-error").hidden = true;
+    for (const key of Object.keys(qtyFields)) {
+      const field = updateForm.elements.namedItem(key);
+      field.disabled = !item;
+      field.value = item ? String(Number(item[key])) : "";
+    }
+    $("save-update").disabled = !item;
+    updateBaseline = new FormData(updateForm);
+  }
+  updateSelect?.addEventListener("change", showUpdateQuantities);
+  $("update-stock")?.addEventListener("click", () => {
+    if (!isCurrent()) return;
+    const items = filteredItems();
+    updateSelect.replaceChildren(option("", "Select item"), ...items.map((item) => option(item.id, item.name)));
+    if (items.length === 1) updateSelect.value = items[0].id;
+    showUpdateQuantities();
+    $("update-dialog").showModal();
+    if (items.length === 1) updateForm.elements.open.focus();
+  });
+  updateForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!isCurrent()) return;
+    const day = currentDay;
+    const item = day.items.find((entry) => entry.id === updateSelect.value);
+    if (!item) return;
+    const changes = {};
+    for (const key of Object.keys(qtyFields)) {
+      const value = updateForm.elements.namedItem(key).value;
+      if (Number(value) !== Number(updateBaseline.get(key))) changes[key] = value;
+    }
+    if (Object.keys(changes).length === 0) {
+      $("update-dialog").close();
+      return;
+    }
+    const submit = $("save-update");
+    submit.disabled = true;
+    updateSelect.disabled = true;
+    $("update-error").hidden = true;
+    try {
+      const response = await saveRequest(dayPath(day.date) + "items/" + encodeURIComponent(item.id) + "/", changes);
+      Object.assign(item, response.item);
+      $("update-dialog").close();
+      renderMetrics();
+      renderView();
+      if (!$("update-stock").disabled) $("update-stock").focus();
+      else $("search").focus();
+    } catch (error) {
+      $("update-error").textContent = error.message;
+      $("update-error").hidden = false;
+    } finally {
+      submit.disabled = false;
+      updateSelect.disabled = false;
     }
   });
 

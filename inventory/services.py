@@ -1,5 +1,7 @@
+import json
 from datetime import datetime, time, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 from django import forms
 from django.conf import settings
@@ -24,6 +26,7 @@ UNIT_CHOICES = (
     ("case", "Case (CS)"),
     ("ltr", "Litre (L)"),
     ("tray", "Tray"),
+    ("mala", "Mala"),
 )
 
 
@@ -111,6 +114,26 @@ def locked_today():
             ]
             StockLine.objects.bulk_create(lines)
     return latest, rollover_ms
+
+
+def apply_idly_workbook(day):
+    """Replace today's active catalog once, in the same transaction as locked_today."""
+    lock = InventoryLock.objects.get(pk=1)
+    if lock.idly_workbook_loaded:
+        return False
+
+    workbook = json.loads(Path(__file__).with_name("idly-stock.json").read_text(encoding="utf-8"))
+    lines = []
+    for item in workbook["items"]:
+        form = StockForm(item)
+        if not form.is_valid():
+            raise ValueError(f"Invalid workbook stock for {item['id']}: {form.errors.as_text()}")
+        lines.append(StockLine(day=day, code=item["id"], **line_fields(form.cleaned_data)))
+    day.items.filter(removed=False).update(removed=True)
+    StockLine.objects.bulk_create(lines)
+    lock.idly_workbook_loaded = True
+    lock.save(update_fields=["idly_workbook_loaded"])
+    return True
 
 
 def is_owner(user):

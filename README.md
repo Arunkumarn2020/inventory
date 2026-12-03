@@ -41,6 +41,12 @@ The import accepts the backup only before inventory is initialized. Keep this fi
 
 ## Deploy
 
+### Apply the Idly Shop workbook to an existing site
+
+Push the updated project files to Render's linked Git branch and deploy normally. Keep the existing PostgreSQL connection. After deployment, sign in and open **Settings → Apply workbook inventory**. Confirm the change to install the 74 workbook items for the current day. This is a one-time action per database. Earlier days stay readable, and subsequent days carry forward the new catalog. The new stock codes use the `IDLY-` prefix to keep the workbook items distinct from the previous catalog.
+
+For small corrections, select filters in the manager Stock view and click **Update**. Pick an item from the matching list, edit opening stock, purchases, or usage, and choose **Save update**. The public inventory updates after the save.
+
 The included `render.yaml` defines a Python web service and persistent PostgreSQL database. Put this project folder at the root of a private Git repository, connect it in the Render dashboard as a Blueprint, and enter the owner password in the `INVENTORY_OWNER_PASSWORD` secret field. The Blueprint generates the Django secret and connects the database. Review the web service and database plans in Render before provisioning. [Render’s Django deployment guide](https://render.com/docs/deploy-django)
 
 For a fresh hosted migration of offline edits, make the backup available as a private file before first startup and set `INVENTORY_IMPORT_PATH` to its mounted path. Leave the setting empty to import the workbook data. After the owner account has been created, the initial password environment variable can be removed without resetting the account.

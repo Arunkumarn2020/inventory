@@ -6,6 +6,8 @@ from django.db import models
 class InventoryLock(models.Model):
     """The singleton row serializes stock writes and day rollover in PostgreSQL."""
 
+    idly_workbook_loaded = models.BooleanField(default=False)
+
 
 class InventoryDay(models.Model):
     date = models.DateField(primary_key=True)

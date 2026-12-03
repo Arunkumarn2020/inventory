@@ -14,9 +14,9 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
-from .models import InventoryDay, StockLine
+from .models import InventoryDay, InventoryLock, StockLine
 from .services import (
-    UNIT_CHOICES, ShiftForm, StockForm, category_choices, inventory_clock, is_owner, line_data, line_fields,
+    UNIT_CHOICES, ShiftForm, StockForm, apply_idly_workbook, category_choices, inventory_clock, is_owner, line_data, line_fields,
     locked_today, public_line_data,
 )
 
@@ -134,12 +134,24 @@ def day_data(request):
             "rollover_ms": rollover_ms,
             "dates": list(InventoryDay.objects.filter(date__lte=today.date).order_by("-date").values_list("date", flat=True)),
             "categories": category_choices(today),
+            "idly_workbook_available": not InventoryLock.objects.get(pk=1).idly_workbook_loaded,
             "day": {
                 "date": selected.date, "shift": selected.shift,
                 "items": [line_data(line) for line in selected.items.filter(removed=False)],
             },
         }
     )
+
+
+@require_POST
+@api_owner
+@transaction.atomic
+def load_idly_workbook(request, date):
+    today, rollover_ms = locked_today()
+    if read_date(date) != today.date:
+        return archived()
+    applied = apply_idly_workbook(today)
+    return JsonResponse({"applied": applied, "rollover_ms": rollover_ms})
 
 
 @require_POST
@@ -169,9 +181,11 @@ def save_item(request, date, code=None):
     if cleaned["unit"] != line.unit and cleaned["unit"] not in dict(UNIT_CHOICES):
         return JsonResponse({"error": "Select a unit from the menu."}, status=400)
     if code is None:
-        codes = StockLine.objects.values_list("code", flat=True).order_by().distinct()
-        numbers = [int(match[1]) for item_code in codes if (match := re.fullmatch(r"ITM-(\d+)", item_code))]
-        line.code = f"ITM-{max(numbers, default=0) + 1:03}"
+        prefix = "IDLY-" if InventoryLock.objects.get(pk=1).idly_workbook_loaded else "ITM-"
+        codes = StockLine.objects.filter(code__startswith=prefix).values_list("code", flat=True).order_by().distinct()
+        pattern = re.compile(re.escape(prefix) + r"(\d+)")
+        numbers = [int(match[1]) for item_code in codes if (match := pattern.fullmatch(item_code))]
+        line.code = f"{prefix}{max(numbers, default=0) + 1:03}"
     fields = line_fields(form.cleaned_data)
     for field, value in fields.items():
         setattr(line, field, value)
