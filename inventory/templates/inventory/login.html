@@ -1,0 +1,29 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f7f4">
+  <title>Sign in · Kitchen stock</title>
+  <link rel="stylesheet" href="{% static 'inventory/inventory.css' %}">
+</head>
+<body>
+  <header><div class="wrap topbar">
+    <span class="brand"><span class="brand-mark" aria-hidden="true"><b></b></span>Kitchen stock</span>
+    <a class="button" href="{% url 'inventory' %}">View inventory</a>
+  </div></header>
+  <main class="login">
+    <h1>Manager sign-in</h1>
+    <form class="sheet login-card" method="post">
+      {% csrf_token %}
+      {{ form.non_field_errors }}
+      <div class="field-grid">
+        <label class="wide">Username{{ form.username }}{{ form.username.errors }}</label>
+        <label class="wide">Password{{ form.password }}{{ form.password.errors }}</label>
+      </div>
+      <button class="primary" type="submit">Sign in</button>
+    </form>
+  </main>
+</body>
+</html>

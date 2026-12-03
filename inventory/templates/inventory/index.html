@@ -1,0 +1,143 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f6f7f4">
+<title>Restaurant Inventory</title>
+<link rel="stylesheet" href="{% static 'inventory/inventory.css' %}">
+</head>
+<body data-view="{% if manager %}manager{% else %}public{% endif %}">
+<header>
+  <div class="wrap topbar">
+    <span class="brand"><span class="brand-mark" aria-hidden="true"><b></b></span>Kitchen stock</span>
+    <div class="account">
+      <p class="save-status" id="save-status" role="status">Loading inventory…</p>
+      {% if manager %}
+      <button id="settings-button" type="button" disabled>Settings</button>
+      <form id="logout-form" method="post" action="{% url 'logout' %}">{% csrf_token %}<button type="submit">Sign out</button></form>
+      {% else %}
+      <a class="button" href="{% url 'manager-inventory' %}">Admin</a>
+      {% endif %}
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="heading">
+    <div>
+      <h1>Inventory</h1>
+      <p class="date-label" id="date-label"></p>
+    </div>
+    {% if manager %}<div class="heading-actions">
+      <select id="day-select" aria-label="Inventory day"></select>
+    </div>{% endif %}
+  </div>
+  <p id="load-error" class="load-error" hidden></p>
+  <button id="retry" hidden>Reload inventory</button>
+  <div id="inventory-content" hidden>
+  <section class="metrics" aria-label="Stock totals">
+    <button class="metric in" data-filter="in" aria-pressed="false">In stock<strong id="count-in"></strong></button>
+    <button class="metric low" data-filter="low" aria-pressed="false">Low stock<strong id="count-low"></strong></button>
+    <button class="metric out" data-filter="out" aria-pressed="false">Out of stock<strong id="count-out"></strong></button>
+    {% if manager %}<div class="metric value">Closing stock value<strong id="total-value"></strong></div>{% endif %}
+  </section>
+  <div class="toolbar">
+    <nav class="tabs" aria-label="Inventory views">
+      <button id="stock-tab" aria-pressed="true">Stock</button>
+      <button id="summary-tab" aria-pressed="false">Categories</button>
+    </nav>
+    <div class="filters" id="filters">
+      <input id="search" type="search" placeholder="Search items…" aria-label="Search items">
+      <select id="category" aria-label="Filter by category"></select>
+      {% if manager %}
+      <select id="status-filter" aria-label="Filter by status">
+        <option value="">All statuses</option>
+        <option value="in">In stock</option>
+        <option value="low">Low stock</option>
+        <option value="out">Out of stock</option>
+      </select>
+      {% endif %}
+    </div>
+  </div>
+  <section class="sheet" id="stock-panel" aria-labelledby="stock-heading">
+    <div class="sheet-head">
+      <div><h2 id="stock-heading">Daily stock</h2><p id="result-count"></p></div>
+      <div class="record-tools">
+        <button id="clear" hidden>Clear filters</button>
+        {% if manager %}<button id="shift-button">Edit shift</button>
+        <button id="export">Export CSV</button>{% endif %}
+      </div>
+    </div>
+    <div class="scroll" tabindex="0" role="region" aria-label="Daily inventory table">
+      <table class="inventory-table">
+        <thead><tr>
+          <th scope="col">Item</th><th scope="col" class="num">Opening</th><th scope="col" class="num">Purchased</th>
+          <th scope="col" class="num">Used</th><th scope="col" class="num">Current</th><th scope="col">Status</th>
+          {% if manager %}<th scope="col" class="num">Value</th>{% endif %}
+        </tr></thead>
+        <tbody id="stock-rows"></tbody>
+      </table>
+    </div>
+    <p class="empty" id="empty-stock" hidden>No items match your filters.</p>
+  </section>
+  <section class="sheet" id="summary-panel" aria-labelledby="summary-heading" hidden>
+    <div class="sheet-head"><h2 id="summary-heading">Category summary</h2></div>
+    <div class="scroll" tabindex="0" role="region" aria-label="Category summary table">
+      <table class="summary-table">
+        <thead><tr>
+          <th scope="col">Category</th><th scope="col" class="num">Items</th><th scope="col" class="num">In stock</th>
+          <th scope="col" class="num">Low</th><th scope="col" class="num">Out</th><th scope="col" class="num">Current</th>
+          {% if manager %}<th scope="col" class="num">Stock value</th>{% endif %}
+        </tr></thead>
+        <tbody id="summary-rows"></tbody>
+      </table>
+    </div>
+  </section>
+  </div>
+</main>
+{% if manager %}
+<dialog id="settings-dialog" aria-labelledby="settings-title">
+  <h2 id="settings-title">Inventory settings</h2>
+  <div class="settings-add"><button class="primary" id="add-item" type="button">Add item</button></div>
+  <form id="remove-form">
+    <div class="field-grid">
+      <label class="wide">Item to remove<select name="item" aria-label="Item to remove" required></select></label>
+    </div>
+    <p class="load-error" id="remove-error" role="alert" hidden></p>
+    <div class="dialog-actions"><button type="button" data-close>Close</button><button id="remove-item" class="danger" type="submit">Remove item</button></div>
+  </form>
+</dialog>
+<dialog id="item-dialog" aria-labelledby="item-title">
+  <form id="item-form">
+    <h2 id="item-title">Item details</h2>
+    <div class="field-grid">
+      <label class="wide">Item name<input name="name" required maxlength="120"></label>
+      <label>Category<select name="category" aria-label="Category" required></select></label>
+      <label>Unit<select name="unit" aria-label="Unit" required>
+        <option value="">Select unit</option>
+        {% for code, label in units %}<option value="{{ code }}">{{ label }}</option>{% endfor %}
+      </select></label>
+      <label>Reorder level<input name="reorder" type="number" min="0" step="0.000001" required></label>
+      <label>Unit cost<input name="cost" type="number" min="0" step="0.000001" required></label>
+      <label class="wide">Storage zone<input name="zone" maxlength="100"></label>
+      <label>Opening stock<input name="open" type="number" step="0.000001" required></label>
+      <label>Purchased<input name="bought" type="number" min="0" step="0.000001" required></label>
+      <label>Used<input name="used" type="number" min="0" step="0.000001" required></label>
+    </div>
+    <p class="load-error" id="item-error" role="alert" hidden></p>
+    <div class="dialog-actions"><button type="button" data-close>Close</button><button class="primary" id="save-item">Save item</button></div>
+  </form>
+</dialog>
+<dialog id="shift-dialog" aria-labelledby="shift-title">
+  <form id="shift-form">
+    <h2 id="shift-title">Edit shift</h2>
+    <div class="field-grid"><label class="wide">Shift / manager<input name="shift" maxlength="100"></label></div>
+    <p class="load-error" id="shift-error" role="alert" hidden></p>
+    <div class="dialog-actions"><button type="button" data-close>Cancel</button><button class="primary">Save shift</button></div>
+  </form>
+</dialog>
+{% endif %}
+<script src="{% static 'inventory/inventory.js' %}" defer></script>
+</body>
+</html>
