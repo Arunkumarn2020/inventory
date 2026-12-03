@@ -12,6 +12,7 @@ urlpatterns = [
     path("api/public/day/", views.public_day_data, name="public-day-data"),
     path("api/day/", views.day_data, name="day-data"),
     path("api/day/<str:date>/workbook/", views.load_idly_workbook, name="load-idly-workbook"),
+    path("api/day/<str:date>/quantities/", views.save_quantities, name="save-quantities"),
     path("api/day/<str:date>/shift/", views.save_shift, name="save-shift"),
     path("api/day/<str:date>/items/", views.save_item, name="add-item"),
     path("api/day/<str:date>/items/<str:code>/", views.save_item, name="save-item"),

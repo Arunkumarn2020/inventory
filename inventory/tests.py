@@ -36,13 +36,17 @@ class InventoryTests(TestCase):
     def update(self, data, day="2026-12-03", code="ITM-001"):
         return self.client.post(f"/api/day/{day}/items/{code}/", data, content_type="application/json")
 
+    def save_quantities(self, items, day="2026-12-03"):
+        return self.client.post(f"/api/day/{day}/quantities/", {"items": items}, content_type="application/json")
+
     def test_rollover_preserves_signed_closing_stock_and_archived_catalog(self):
         original = self.client.get("/api/day/").json()
         self.assertEqual(original["rollover_ms"], 1000)
         self.assertEqual(len(original["day"]["items"]), 50)
         self.assertEqual(sum(Decimal(item["value"]) for item in original["day"]["items"]), Decimal("111477.50"))
 
-        deficit = self.update({"bought": "110", "used": "220", "name": "Chicken Breast"}).json()["item"]
+        self.assertEqual(self.update({"name": "Chicken Breast"}).status_code, 200)
+        deficit = self.save_quantities({"ITM-001": {"bought": "110", "used": "220"}}).json()["items"][0]
         self.assertEqual(Decimal(deficit["current"]), Decimal("-85"))
         self.set_clock(4)
         today = self.client.get("/api/day/").json()
@@ -51,7 +55,7 @@ class InventoryTests(TestCase):
         self.assertEqual([Decimal(carried[field]) for field in ("open", "bought", "used")], [-85, 0, 0])
         self.assertEqual(Decimal(today["day"]["items"][1]["open"]), Decimal("18"))
         self.assertEqual(carried["name"], "Chicken Breast")
-        self.assertEqual(self.update({"name": "Rejected late edit"}).status_code, 409)
+        self.assertEqual(self.save_quantities({"ITM-001": {"used": "3"}}).status_code, 409)
         self.assertEqual(self.update({"name": "Breast fillet"}, day="2026-12-04").status_code, 200)
         archive = self.client.get("/api/day/?date=2026-12-03").json()["day"]["items"][0]
         self.assertEqual(archive["name"], "Chicken Breast")
@@ -67,12 +71,26 @@ class InventoryTests(TestCase):
         self.assertEqual(self.client.get("/api/day/?date=2026-12-08").status_code, 404)
 
     def test_validates_quantities_and_preserves_exact_decimal_balance(self):
-        for invalid in ({"bought": "-1"}, {"used": "0.0000001"}, {"name": "   "}, {"open": "NaN"}, {"unknown": 1}):
+        for invalid in ({"bought": "1"}, {"used": "1"}, {"name": "   "}, {"open": "5"}, {"unknown": 1}):
             self.assertEqual(self.update(invalid).status_code, 400)
-        result = self.update({"open": "0.1", "bought": "0.2", "used": "0.3"}).json()["item"]
+        for invalid in ({"bought": "-1"}, {"used": "0.0001"}, {"open": "5"}, {"used": ""}):
+            self.assertEqual(self.save_quantities({"ITM-001": invalid}).status_code, 400)
+        result = self.save_quantities({"ITM-001": {"bought": "0.2", "used": "25.2"}}).json()["items"][0]
         self.assertEqual(Decimal(result["current"]), 0)
         self.assertEqual(result["status"], "out")
-        self.assertEqual(self.update({"name": "Renamed"}).json()["item"]["open"], "0.100000")
+        self.assertEqual(self.update({"name": "Renamed"}).json()["item"]["open"], "25.000000")
+
+    def test_batch_is_atomic_and_updates_only_submitted_quantities(self):
+        edits = {"ITM-001": {"bought": "14.999"}, "ITM-002": {"used": "-1"}}
+        self.assertEqual(self.save_quantities(edits).status_code, 400)
+        first = InventoryDay.objects.get(date="2026-12-03").items.get(code="ITM-001")
+        self.assertEqual(first.purchased, 15)
+        edits["ITM-002"]["used"] = "31"
+        response = self.save_quantities(edits)
+        self.assertEqual(response.status_code, 200)
+        lines = {row["id"]: row for row in response.json()["items"]}
+        self.assertEqual(Decimal(lines["ITM-001"]["current"]), Decimal("17.499"))
+        self.assertEqual(Decimal(lines["ITM-002"]["current"]), Decimal("19"))
 
     def test_requires_owner_and_csrf(self):
         guest = Client()
@@ -87,8 +105,9 @@ class InventoryTests(TestCase):
 
         session = Client(enforce_csrf_checks=True)
         session.force_login(self.owner)
-        endpoint = "/api/day/2026-12-03/items/ITM-001/"
-        data = {"used": "3"}
+        endpoint = "/api/day/2026-12-03/quantities/"
+        data = {"items": {"ITM-001": {"used": "3"}}}
+        self.assertEqual(Client().post(endpoint, data, content_type="application/json").status_code, 401)
         self.assertEqual(session.post(endpoint, data, content_type="application/json").status_code, 403)
         session.get("/manage/")
         token = session.cookies["csrftoken"].value
@@ -154,7 +173,7 @@ class InventoryTests(TestCase):
         archive = self.client.get("/api/day/?date=2026-12-03").json()["day"]["items"]
         self.assertEqual(len(archive), 50)
         self.assertEqual(archive[0]["id"], "ITM-001")
-        self.assertEqual(self.update({"open": "14.25"}, day="2026-12-04", code="IDLY-001").status_code, 200)
+        self.assertEqual(self.save_quantities({"IDLY-001": {"bought": "1.25"}}, day="2026-12-04").status_code, 200)
         self.assertFalse(self.client.post(load, {}, content_type="application/json").json()["applied"])
         self.set_clock(5)
         public = Client().get("/api/public/day/").json()["day"]["items"]

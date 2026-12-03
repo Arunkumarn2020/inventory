@@ -30,6 +30,9 @@
   let refreshingPublic = false;
   let publicRefreshQueued = false;
   let publicDayVersion;
+  let editingStock = false;
+  let savingStock = false;
+  const stockDrafts = new Map();
   const isCurrent = () => manager && !needsReload && Boolean(currentDay) && currentDay.date === today;
 
   function setStatus(message, error = false) {
@@ -116,7 +119,7 @@
   }
 
   function checkRollover() {
-    if (needsReload || !currentDay || Date.now() < rolloverAt) return;
+    if (editingStock || needsReload || !currentDay || Date.now() < rolloverAt) return;
     const dialog = document.querySelector("dialog[open]");
     if (dialog) {
       dialog.addEventListener("close", checkRollover, { once: true });
@@ -193,14 +196,6 @@
     return { current: Number(item.current), status: item.status, value: Number(item.value) };
   }
 
-  function estimateStock(item) {
-    const scale = 1_000_000;
-    const units = (value) => Math.round(Number(value) * scale);
-    const current = (units(item.open) + units(item.bought) - units(item.used)) / scale;
-    const status = current <= 0 ? "out" : current <= Number(item.reorder) ? "low" : "in";
-    return { current, status, value: Math.max(0, current) * Number(item.cost) };
-  }
-
   function totals(items) {
     const result = { in: 0, low: 0, out: 0, value: 0, units: new Map() };
     for (const item of items) {
@@ -257,44 +252,26 @@
     for (const [key, label] of Object.entries(qtyFields)) {
       const cell = node("td", undefined, "num");
       cell.dataset.label = key === "open" ? "Opening" : label;
-      if (isCurrent()) {
+      if (editingStock && key !== "open" && isCurrent()) {
         const input = node("input", undefined, "qty");
         input.type = "number";
-        if (key !== "open") input.min = "0";
-        input.step = "0.000001";
+        input.min = "0";
+        input.step = "0.001";
+        input.required = true;
+        input.disabled = savingStock;
         input.inputMode = "decimal";
-        input.value = String(Number(item[key]));
+        input.value = stockDrafts.get(item.id)?.[key] ?? String(Number(item[key]));
         input.setAttribute("aria-label", item.name + " — " + label);
         input.addEventListener("input", () => {
-          if (!input.validity.valid) return;
-          updateRow(row, estimateStock({ ...item, [key]: input.value || "0" }));
-        });
-        input.addEventListener("change", async () => {
-          if (!input.validity.valid || !isCurrent()) {
-            input.value = String(Number(item[key]));
-            updateRow(row, stock(item));
-            setStatus("Enter a valid quantity for the current day.", true);
-            return;
-          }
-          const value = input.value || "0";
-          if (Number(value) === Number(item[key])) {
-            input.value = String(Number(item[key]));
-            return;
-          }
-          input.readOnly = true;
-          try {
-            const response = await saveRequest(dayPath(currentDay.date) + "items/" + encodeURIComponent(item.id) + "/", { [key]: value });
-            Object.assign(item, response.item);
-            renderMetrics();
-            if (statusFilter && item.status !== statusFilter && view === "stock") renderStock();
-            if (view === "summary") renderSummary();
-          } catch {
-            // The server error is displayed by saveRequest. Restore the recorded quantity.
-          } finally {
-            input.readOnly = false;
-            input.value = String(Number(item[key]));
-            updateRow(row, stock(item));
-          }
+          const draft = stockDrafts.get(item.id) ?? {};
+          if (input.value !== "" && Number(input.value) === Number(item[key])) delete draft[key];
+          else draft[key] = input.value;
+          if (Object.keys(draft).length) stockDrafts.set(item.id, draft);
+          else stockDrafts.delete(item.id);
+          renderStockControls();
+          const count = stockDrafts.size;
+          const message = count ? `${count} unsaved ${count === 1 ? "item" : "items"}` : "Editing stock";
+          if ($("save-status").textContent !== message) setStatus(message);
         });
         input.addEventListener("keydown", (event) => {
           if (event.key === "Enter") input.blur();
@@ -336,8 +313,8 @@
     const archive = manager && currentDay.date !== today ? " · Archived" : "";
     $("result-count").textContent = label + (items.length === 1 && currentDay.items.length === 1 ? " item" : " items") + archive;
     $("empty-stock").hidden = items.length !== 0;
-    if (manager) $("update-stock").disabled = items.length === 0;
     $("clear").hidden = !($("search").value.trim() || $("category").value || statusFilter);
+    renderStockControls();
   }
 
   function renderSummary() {
@@ -382,8 +359,6 @@
       $("day-select").replaceChildren(...dates.map((date) => option(date, date === today ? "Today · " + dateLabel(date) : dateLabel(date))));
       $("day-select").value = currentDay.date;
       $("shift-button").hidden = !isCurrent();
-      $("update-stock").hidden = !isCurrent();
-      $("settings-button").disabled = false;
     }
     const categoryFilter = $("category");
     const previousCategory = categoryFilter.value;
@@ -400,6 +375,7 @@
     }
     renderMetrics();
     renderView();
+    renderStockControls();
   }
 
   const itemForm = $("item-form");
@@ -418,7 +394,7 @@
     for (const key of [...textFields, ...numberFields]) {
       const field = itemForm.elements.namedItem(key);
       field.value = numberFields.includes(key) ? String(Number(item?.[key] ?? 0)) : item?.[key] ?? "";
-      field.readOnly = !isCurrent();
+      field.readOnly = !isCurrent() || Boolean(item && key in qtyFields);
     }
     itemForm.elements.category.disabled = itemForm.elements.unit.disabled = !isCurrent();
     itemBaseline = new FormData(itemForm);
@@ -501,16 +477,20 @@
   }
 
   $("day-select")?.addEventListener("change", (event) => loadDay(event.target.value));
-  $("retry").onclick = manager ? () => loadDay() : refreshPublic;
+  $("retry").onclick = manager ? () => { if (discardStockEdits()) loadDay(); } : refreshPublic;
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) clearTimeout(publicRefreshTimer);
     else if (manager) checkRollover();
     else refreshPublic();
   });
   window.addEventListener("beforeunload", (event) => {
-    if (pending) event.preventDefault();
+    if (pending || stockDrafts.size) event.preventDefault();
   });
   $("logout-form")?.addEventListener("submit", async (event) => {
+    if (stockDrafts.size && !savingStock && !discardStockEdits()) {
+      event.preventDefault();
+      return;
+    }
     if (!pending) return;
     event.preventDefault();
     await writes;
@@ -629,63 +609,53 @@
     }
   });
 
-  const updateForm = $("update-form");
-  const updateSelect = updateForm?.elements.namedItem("stock_item");
-  let updateBaseline;
-  function showUpdateQuantities() {
-    const item = currentDay.items.find((entry) => entry.id === updateSelect.value);
-    $("update-error").hidden = true;
-    for (const key of Object.keys(qtyFields)) {
-      const field = updateForm.elements.namedItem(key);
-      field.disabled = !item;
-      field.value = item ? String(Number(item[key])) : "";
-    }
-    $("save-update").disabled = !item;
-    updateBaseline = new FormData(updateForm);
+  function renderStockControls() {
+    if (!manager) return;
+    const current = isCurrent();
+    const edit = $("edit-stock");
+    const update = $("update-stock");
+    edit.hidden = update.hidden = !current && !editingStock;
+    edit.textContent = editingStock ? "Cancel" : "Edit";
+    edit.disabled = savingStock || (!editingStock && !currentDay.items.length);
+    update.disabled = !current || !editingStock || savingStock || stockDrafts.size === 0;
+    $("settings-button").disabled = $("day-select").disabled = editingStock;
   }
-  updateSelect?.addEventListener("change", showUpdateQuantities);
-  $("update-stock")?.addEventListener("click", () => {
-    if (!isCurrent()) return;
-    const items = filteredItems();
-    updateSelect.replaceChildren(option("", "Select item"), ...items.map((item) => option(item.id, item.name)));
-    if (items.length === 1) updateSelect.value = items[0].id;
-    showUpdateQuantities();
-    $("update-dialog").showModal();
-    if (items.length === 1) updateForm.elements.open.focus();
+  function discardStockEdits() {
+    if (savingStock || (stockDrafts.size && !window.confirm("Discard the unsaved stock changes?"))) return false;
+    stockDrafts.clear();
+    editingStock = false;
+    return true;
+  }
+  $("edit-stock")?.addEventListener("click", () => {
+    if (editingStock) {
+      if (!discardStockEdits()) return;
+      setStatus("Saved to server");
+      renderStock();
+      checkRollover();
+    } else if (isCurrent()) {
+      editingStock = true;
+      setStatus("Editing stock");
+      renderStock();
+    }
   });
-  updateForm?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (!isCurrent()) return;
-    const day = currentDay;
-    const item = day.items.find((entry) => entry.id === updateSelect.value);
-    if (!item) return;
-    const changes = {};
-    for (const key of Object.keys(qtyFields)) {
-      const value = updateForm.elements.namedItem(key).value;
-      if (Number(value) !== Number(updateBaseline.get(key))) changes[key] = value;
-    }
-    if (Object.keys(changes).length === 0) {
-      $("update-dialog").close();
-      return;
-    }
-    const submit = $("save-update");
-    submit.disabled = true;
-    updateSelect.disabled = true;
-    $("update-error").hidden = true;
+  $("update-stock")?.addEventListener("click", async () => {
+    if (!isCurrent() || !editingStock || savingStock || !stockDrafts.size) return;
+    savingStock = true;
+    renderStock();
     try {
-      const response = await saveRequest(dayPath(day.date) + "items/" + encodeURIComponent(item.id) + "/", changes);
-      Object.assign(item, response.item);
-      $("update-dialog").close();
+      const { items } = await saveRequest(dayPath(currentDay.date) + "quantities/", { items: Object.fromEntries(stockDrafts) });
+      const updated = new Map(items.map((item) => [item.id, item]));
+      currentDay.items = currentDay.items.map((item) => updated.get(item.id) ?? item);
+      stockDrafts.clear();
+      editingStock = false;
       renderMetrics();
-      renderView();
-      if (!$("update-stock").disabled) $("update-stock").focus();
-      else $("search").focus();
     } catch (error) {
-      $("update-error").textContent = error.message;
-      $("update-error").hidden = false;
+      setStatus(error.message, true);
     } finally {
-      submit.disabled = false;
-      updateSelect.disabled = false;
+      savingStock = false;
+      renderView();
+      renderStockControls();
+      if (!editingStock) $("edit-stock").focus();
     }
   });
 

@@ -71,7 +71,7 @@ def read_date(value):
     return date if date.isoformat() == value else None
 
 
-def payload(request):
+def json_object(request):
     if request.content_type != "application/json":
         return None
     try:
@@ -79,6 +79,13 @@ def payload(request):
     except (ValueError, UnicodeError):
         return None
     if not isinstance(data, dict):
+        return None
+    return data
+
+
+def payload(request):
+    data = json_object(request)
+    if data is None:
         return None
     if not all(type(value) in (str, int, Decimal) for value in data.values()):
         return None
@@ -161,6 +168,10 @@ def save_item(request, date, code=None):
     data = payload(request)
     if data is None or not data or not data.keys() <= StockForm.base_fields.keys():
         return JsonResponse({"error": "Invalid item fields."}, status=400)
+    if code is not None and "open" in data:
+        return JsonResponse({"error": "Opening stock is read-only for existing items."}, status=400)
+    if code is not None and data.keys() & {"bought", "used"}:
+        return JsonResponse({"error": "Use Edit and Update in the stock table to save purchases or usage."}, status=400)
     today, rollover_ms = locked_today()
     if read_date(date) != today.date:
         return archived()
@@ -191,6 +202,40 @@ def save_item(request, date, code=None):
         setattr(line, field, value)
     line.save()
     return JsonResponse({"item": line_data(line), "rollover_ms": rollover_ms}, status=201 if code is None else 200)
+
+
+@require_POST
+@api_owner
+@transaction.atomic
+def save_quantities(request, date):
+    data = json_object(request)
+    items = data.get("items") if data and data.keys() == {"items"} else None
+    if not isinstance(items, dict) or not items:
+        return JsonResponse({"error": "Enter a purchase or usage quantity to update."}, status=400)
+    today, rollover_ms = locked_today()
+    if read_date(date) != today.date:
+        return archived()
+    lines = {line.code: line for line in today.items.filter(removed=False, code__in=items)}
+    if lines.keys() != items.keys():
+        return JsonResponse({"error": "An item is no longer in today's inventory. Reload the list and try again."}, status=404)
+    for code, changes in items.items():
+        if not isinstance(changes, dict) or not changes or not changes.keys() <= {"bought", "used"}:
+            return JsonResponse({"error": "Only purchased and used quantities can be updated."}, status=400)
+        if not all(type(value) in (str, int, Decimal) for value in changes.values()):
+            return JsonResponse({"error": "Enter valid purchase and usage quantities."}, status=400)
+        line = lines[code]
+        form = StockForm({**line_data(line), **changes})
+        if not form.is_valid():
+            message = next(message for errors in form.errors.values() for message in errors)
+            return JsonResponse({"error": f"{line.name}: {message}"}, status=400)
+        for key in changes:
+            value = form.cleaned_data[key]
+            if value != value.quantize(Decimal("0.001")):
+                return JsonResponse({"error": f"{line.name}: Enter up to three decimal places."}, status=400)
+        line.purchased = form.cleaned_data["bought"]
+        line.used = form.cleaned_data["used"]
+    StockLine.objects.bulk_update(lines.values(), ["purchased", "used"])
+    return JsonResponse({"items": [line_data(line) for line in lines.values()], "rollover_ms": rollover_ms})
 
 
 @require_POST
