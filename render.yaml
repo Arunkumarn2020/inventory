@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: kitchen-stock
+    runtime: python
+    buildCommand: pip install -r requirements.txt && python manage.py collectstatic --noinput
+    startCommand: bash start.sh
+    envVars:
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: kitchen-stock-db
+          property: connectionString
+      - key: INVENTORY_OWNER
+        value: inventory
+      - key: INVENTORY_OWNER_PASSWORD
+        sync: false
+      - key: INVENTORY_TIME_ZONE
+        value: Asia/Kolkata
+databases:
+  - name: kitchen-stock-db
